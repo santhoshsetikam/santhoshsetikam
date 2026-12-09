@@ -1,4 +1,5 @@
 import contextlib
+import datetime
 import io
 import json
 import os
@@ -8,6 +9,7 @@ import shutil
 import tempfile
 import unittest
 import urllib.error
+import urllib.parse
 from unittest.mock import patch
 import xml.etree.ElementTree as ET
 
@@ -33,8 +35,8 @@ class GenerateTests(unittest.TestCase):
         with contextlib.redirect_stdout(io.StringIO()):
             runpy.run_path(str(self.root / "generate.py"), run_name="__main__")
 
-    def test_generates_both_assets_from_one_graphql_request(self):
-        data = {"data": {"user": {
+    def graphql_response(self):
+        return {"data": {"user": {
             "contributionsCollection": {
                 "totalCommitContributions": 5,
                 "totalPullRequestContributions": 2,
@@ -62,13 +64,26 @@ class GenerateTests(unittest.TestCase):
                     {"size": 1000, "node": {"name": "Python", "color": "#3572A5"}}]}},
             ]},
         }}}
-        response = io.BytesIO(json.dumps(data).encode())
+
+    def test_generates_assets_with_two_year_author_search(self):
+        class FixedDateTime(datetime.datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return cls(2024, 2, 29, 12, 0, tzinfo=tz)
+
+        responses = [
+            io.BytesIO(json.dumps(self.graphql_response()).encode()),
+            io.BytesIO(json.dumps({"total_count": 123, "incomplete_results": True}).encode()),
+            io.BytesIO(json.dumps({"total_count": 45, "incomplete_results": False}).encode()),
+        ]
         with patch.dict(os.environ, {"GITHUB_TOKEN": "test-token"}), \
-             patch("urllib.request.urlopen", return_value=response) as urlopen:
+             patch("datetime.datetime", FixedDateTime), \
+             patch("urllib.request.urlopen", side_effect=responses) as urlopen, \
+             contextlib.redirect_stderr(io.StringIO()) as errors:
             self.run_generator()
 
-        urlopen.assert_called_once()
-        request = urlopen.call_args.args[0]
+        self.assertEqual(urlopen.call_count, 3)
+        request = urlopen.call_args_list[0].args[0]
         self.assertEqual(request.full_url, "https://api.github.com/graphql")
         query = json.loads(request.data)["query"]
         self.assertEqual(json.loads(request.data)["variables"]["maxRepos"], 3)
@@ -83,6 +98,17 @@ class GenerateTests(unittest.TestCase):
         self.assertIn("repositoriesContributedTo", query)
         self.assertIn("contributionTypes:[COMMIT,PULL_REQUEST]", query)
         self.assertIn("languages(first:100", query)
+        commit_request = urlopen.call_args_list[1].args[0]
+        pr_request = urlopen.call_args_list[2].args[0]
+        commit_url = urllib.parse.urlsplit(commit_request.full_url)
+        pr_url = urllib.parse.urlsplit(pr_request.full_url)
+        self.assertEqual(commit_url.path, "/search/commits")
+        self.assertEqual(pr_url.path, "/search/issues")
+        self.assertEqual(urllib.parse.parse_qs(commit_url.query)["q"], [
+            "author:example author-date:2022-02-28..2024-02-29"])
+        self.assertEqual(urllib.parse.parse_qs(pr_url.query)["q"], [
+            "is:pr author:example created:2022-02-28..2024-02-29"])
+        self.assertIn("GitHub commits search returned incomplete results", errors.getvalue())
         svg = (self.root / "assets" / "metrics.svg").read_text()
         self.assertEqual(svg, (self.root / "assets" / "metrics.xml").read_text())
         ET.fromstring(svg)
@@ -97,9 +123,29 @@ class GenerateTests(unittest.TestCase):
         self.assertIn(">7</text>", svg)
         self.assertIn(">2d</text>", svg)
         self.assertIn(">90%</tspan>", svg)
+        self.assertIn("Commits (2y, indexed)", svg)
+        self.assertIn("Pull requests (2y, indexed)", svg)
+        self.assertIn(">123</text>", svg)
+        self.assertIn(">45</text>", svg)
+        self.assertIn("Search results incomplete", svg)
+        self.assertIn("Activity mix (1y)", svg)
+        self.assertIn("Contribution calendar (1y)", svg)
         projects = (self.root / "assets" / "projects.svg").read_text()
         ET.fromstring(projects)
         self.assertIn("A demo project", projects)
+
+    def test_invalid_search_response_does_not_overwrite_assets(self):
+        svg = self.root / "assets" / "metrics.svg"
+        svg.write_text("existing")
+        responses = [
+            io.BytesIO(json.dumps(self.graphql_response()).encode()),
+            io.BytesIO(json.dumps({"total_count": 12}).encode()),
+        ]
+        with patch.dict(os.environ, {"GITHUB_TOKEN": "test-token"}), \
+             patch("urllib.request.urlopen", side_effect=responses), \
+             self.assertRaisesRegex(RuntimeError, "Invalid GitHub commits search response"):
+            self.run_generator()
+        self.assertEqual(svg.read_text(), "existing")
 
     def test_missing_token_fails_without_overwriting_assets(self):
         svg = self.root / "assets" / "metrics.svg"

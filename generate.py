@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Generate an animated SVG GitHub metrics dashboard from real GitHub API data.
 
-No third-party dependencies. Requires GITHUB_TOKEN. Uses a single GraphQL request.
+No third-party dependencies. Requires GITHUB_TOKEN.
 """
 import collections
 import datetime
@@ -13,6 +13,7 @@ import re
 import sys
 import textwrap
 import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 
@@ -58,6 +59,32 @@ def graphql(variables, token):
     return data["data"]
 
 
+def search_count(kind, query, token):
+    params = urllib.parse.urlencode({"q": query, "per_page": 1})
+    req = urllib.request.Request(
+        f"https://api.github.com/search/{kind}?{params}",
+        headers={
+            "Accept": "application/vnd.github+json",
+            "Authorization": "Bearer " + token,
+            "User-Agent": "profile-metrics-dashboard",
+        },
+    )
+    with urllib.request.urlopen(req, timeout=40) as resp:
+        data = json.load(resp)
+    if type(data.get("total_count")) is not int or data["total_count"] < 0 or type(data.get("incomplete_results")) is not bool:
+        raise RuntimeError(f"Invalid GitHub {kind} search response")
+    if data["incomplete_results"]:
+        print(f"Warning: GitHub {kind} search returned incomplete results.", file=sys.stderr)
+    return data["total_count"], data["incomplete_results"]
+
+
+def two_year_start(today):
+    try:
+        return today.replace(year=today.year - 2)
+    except ValueError:
+        return today.replace(year=today.year - 2, day=28)
+
+
 def heat_level(n):
     return 0 if n == 0 else 1 if n < 3 else 2 if n < 6 else 3 if n < 10 else 4
 
@@ -99,7 +126,7 @@ def stat_cards(metrics):
 def donut(values, total):
     radius, circ = 58, 2 * math.pi * 58
     cx, cy = 130, 548
-    out = [card(48, 432, 440, 210, 700), '<text x="72" y="466" class="title">Activity mix</text>',
+    out = [card(48, 432, 440, 210, 700), '<text x="72" y="466" class="title">Activity mix (1y)</text>',
            f'<circle cx="{cx}" cy="{cy}" r="{radius}" fill="none" stroke="#1b2a41" stroke-width="16"/>']
     offset = 0.0
     for (label, color), value in zip(ACTIVITY, values):
@@ -123,7 +150,7 @@ def donut(values, total):
 
 
 def streak_panel(current, longest, active, best):
-    out = [card(512, 432, 440, 210, 800), '<text x="536" y="466" class="title">Consistency</text>']
+    out = [card(512, 432, 440, 210, 800), '<text x="536" y="466" class="title">Consistency (1y)</text>']
     items = [("Current streak", f"{current}d", "#fb7185"), ("Longest streak", f"{longest}d", "#f59e0b"),
              ("Active days", f"{active}", "#2dd4bf"), ("Best day", f"{best}", "#a78bfa")]
     for i, (label, value, color) in enumerate(items):
@@ -133,7 +160,7 @@ def streak_panel(current, longest, active, best):
 
 
 def calendar(weeks):
-    out = [card(48, 666, 904, 178, 900), '<text x="72" y="700" class="title">Contribution calendar</text>']
+    out = [card(48, 666, 904, 178, 900), '<text x="72" y="700" class="title">Contribution calendar (1y)</text>']
     month_seen = None
     for wi, week in enumerate(weeks[-53:]):
         days = week["contributionDays"]
@@ -256,6 +283,10 @@ def main():
     if not data.get("user"):
         sys.exit("GitHub user not found in GraphQL")
 
+    date_range = f"{two_year_start(now.date())}..{now.date()}"
+    commits, commits_incomplete = search_count("commits", f"author:{user} author-date:{date_range}", token)
+    pull_requests, prs_incomplete = search_count("issues", f"is:pr author:{user} created:{date_range}", token)
+
     c = data["user"]["contributionsCollection"]
     repos = data["user"]["repositories"]["nodes"]
     weeks = c["contributionCalendar"]["weeks"]
@@ -279,25 +310,25 @@ def main():
     activity = [c["totalCommitContributions"], c["totalPullRequestContributions"],
                 c["totalPullRequestReviewContributions"], c["totalIssueContributions"]]
     stars = sum(r["stargazerCount"] for r in repos)
-    metrics = [("Commits", activity[0], "#2dd4bf"), ("Pull requests", activity[1], "#60a5fa"),
-               ("PR reviews", activity[2], "#a78bfa"), ("Issues", activity[3], "#f59e0b"),
-               ("Contributions", c["contributionCalendar"]["totalContributions"], "#fb7185"),
+    metrics = [("Commits (2y, indexed)", commits, "#2dd4bf"), ("Pull requests (2y, indexed)", pull_requests, "#60a5fa"),
+               ("PR reviews (1y)", activity[2], "#a78bfa"), ("Issues (1y)", activity[3], "#f59e0b"),
+               ("Contributions (1y)", c["contributionCalendar"]["totalContributions"], "#fb7185"),
                ("Repo stars*", stars, "#fde047")]
 
     parts = [
-        '<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="1010" viewBox="0 0 1000 1010" role="img" aria-labelledby="t d">'
+        '<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="1030" viewBox="0 0 1000 1030" role="img" aria-labelledby="t d">'
         '<title id="t">GitHub engineering metrics</title>'
-        '<desc id="d">Contributions over the last 365 days and languages across recent repositories you contributed to</desc>'
+        '<desc id="d">Indexed commits and pull requests over two years, contributions over 365 days, and repository languages</desc>'
         '<defs><linearGradient id="bg" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#070d1c"/><stop offset="1" stop-color="#10304a"/></linearGradient>'
         '<linearGradient id="name" x1="0" x2="1"><stop stop-color="#5eead4"/><stop offset=".5" stop-color="#60a5fa"/><stop offset="1" stop-color="#c4b5fd"/></linearGradient>'
         '<radialGradient id="g1"><stop stop-color="#2dd4bf" stop-opacity=".35"/><stop offset="1" stop-color="#2dd4bf" stop-opacity="0"/></radialGradient>'
         '<radialGradient id="g2"><stop stop-color="#8b5cf6" stop-opacity=".3"/><stop offset="1" stop-color="#8b5cf6" stop-opacity="0"/></radialGradient>'
         '<filter id="glow"><feGaussianBlur stdDeviation="3"/></filter></defs>'
         f'<style>{STYLE}</style>'
-        '<rect width="1000" height="1010" rx="26" fill="url(#bg)"/>'
+        '<rect width="1000" height="1030" rx="26" fill="url(#bg)"/>'
         '<circle class="blob" cx="150" cy="120" r="260" fill="url(#g1)"/><circle class="blob" cx="880" cy="760" r="300" fill="url(#g2)"/>',
         '<circle class="dot" cx="56" cy="62" r="5" fill="#2dd4bf"/>'
-        '<text x="70" y="67" fill="#5eead4" font-size="14" letter-spacing="3">LIVE · LAST 365 DAYS</text>'
+        '<text x="70" y="67" fill="#5eead4" font-size="14" letter-spacing="3">LIVE · PERIODS AS LABELED</text>'
         f'<text x="48" y="124" font-size="40" font-weight="700" fill="url(#name)">{esc(cfg["display_name"])}</text>'
         f'<text x="48" y="158" fill="#b6c9e2" font-size="19">{esc(cfg["title"])} · @{esc(user)}</text>',
     ]
@@ -306,8 +337,10 @@ def main():
     parts += streak_panel(current, longest, active, best)
     parts += calendar(weeks)
     parts += languages(langs, colors)
+    search_note = "Search results incomplete" if commits_incomplete or prs_incomplete else "Search results may be incomplete"
     parts.append(
-        f'<text x="48" y="996" fill="#7b93ab" font-size="12">Updated {now:%Y-%m-%d %H:%M} UTC · '
+        f'<text x="48" y="992" fill="#7b93ab" font-size="12">Indexed commits: default branch only · {search_note}</text>'
+        f'<text x="48" y="1011" fill="#7b93ab" font-size="12">Updated {now:%Y-%m-%d %H:%M} UTC · '
         f'*Stars across up to {max_repos} recent owned repos · Private data depends on token access</text></svg>'
     )
 
