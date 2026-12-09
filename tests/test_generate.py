@@ -41,11 +41,14 @@ class GenerateTests(unittest.TestCase):
                 "totalIssueContributions": 1,
                 "totalPullRequestReviewContributions": 3,
                 "restrictedContributionsCount": 0,
-                "contributionCalendar": {"totalContributions": 11, "weeks": []},
+                "contributionCalendar": {"totalContributions": 11, "weeks": [{"contributionDays": [
+                    {"date": "2026-01-01", "contributionCount": 0},
+                    {"date": "2026-01-02", "contributionCount": 4},
+                    {"date": "2026-01-03", "contributionCount": 7}]}]},
             },
             "repositories": {"nodes": [
                 {"isPrivate": False, "isFork": False,
-                 "primaryLanguage": {"name": "Python"}, "stargazerCount": 7},
+                 "primaryLanguage": {"name": "Python", "color": "#3572A5"}, "stargazerCount": 7},
             ]},
         }}}
         response = io.BytesIO(json.dumps(data).encode())
@@ -61,8 +64,10 @@ class GenerateTests(unittest.TestCase):
         self.assertEqual(svg, (self.root / "assets" / "metrics.xml").read_text())
         ET.fromstring(svg)
         self.assertIn("Example &amp; Co", svg)
-        self.assertIn(">Python 1<", svg)
-        self.assertIn('class="value">7</text>', svg)
+        self.assertIn('fill="#3572A5"', svg)
+        self.assertIn("Python", svg)
+        self.assertIn(">7</text>", svg)
+        self.assertIn(">2d</text>", svg)
 
     def test_missing_token_fails_without_overwriting_assets(self):
         svg = self.root / "assets" / "metrics.svg"

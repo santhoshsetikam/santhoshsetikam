@@ -1,66 +1,273 @@
 #!/usr/bin/env python3
-"""Generate an SVG/XML GitHub metrics dashboard from actual GitHub API data.
-No third-party dependencies. Requires GITHUB_TOKEN for authenticated requests.
+"""Generate an animated SVG GitHub metrics dashboard from real GitHub API data.
+
+No third-party dependencies. Requires GITHUB_TOKEN. Uses a single GraphQL request.
 """
-import os,json,urllib.request,urllib.error,datetime,collections,html,sys
+import collections
+import datetime
+import html
+import json
+import math
+import os
+import sys
+import urllib.error
+import urllib.request
 from pathlib import Path
-ROOT=Path(__file__).resolve().parent
-cfg=json.loads((ROOT/'config.json').read_text())
-user=cfg['github_username'].strip(); token=os.getenv('GITHUB_TOKEN','')
-if not user or user=='YOUR_GITHUB_USERNAME':sys.exit('Set github_username in config.json first.')
-if not token.strip():sys.exit('Set GITHUB_TOKEN to a valid GitHub token before generating metrics.')
-max_repos=cfg.get('max_repos',100)
-if type(max_repos) is not int or not 1<=max_repos<=100:sys.exit('max_repos must be an integer between 1 and 100.')
-def graphql(q,variables):
- req=urllib.request.Request('https://api.github.com/graphql',data=json.dumps({'query':q,'variables':variables}).encode(),headers={'Accept':'application/json','Content-Type':'application/json','Authorization':'Bearer '+token,'User-Agent':'profile-metrics-dashboard'})
- try:
-  with urllib.request.urlopen(req,timeout=40) as r: data=json.load(r)
- except urllib.error.HTTPError as e:
-  if e.code==401:sys.exit('GitHub rejected the token (HTTP 401). Create a new personal access token and update the PROFILE_METRICS secret.')
-  raise
- if data.get('errors'):raise RuntimeError(str(data['errors']))
- return data['data']
-def esc(x):return html.escape(str(x),quote=True)
-# GitHub GraphQL provides actual aggregate contributions, including private totals if the token has access.
-q="""query($login:String!,$from:DateTime!,$to:DateTime!,$maxRepos:Int!){user(login:$login){contributionsCollection(from:$from,to:$to){totalCommitContributions totalPullRequestContributions totalIssueContributions totalPullRequestReviewContributions restrictedContributionsCount contributionCalendar{totalContributions weeks{contributionDays{date contributionCount color}}}} repositories(first:$maxRepos,ownerAffiliations:OWNER,orderBy:{field:UPDATED_AT,direction:DESC}){nodes{isPrivate isFork primaryLanguage{name} stargazerCount}}}}"""
-now=datetime.datetime.now(datetime.timezone.utc); start=now-datetime.timedelta(days=365)
-data=graphql(q,{'login':user,'from':start.isoformat(),'to':now.isoformat(),'maxRepos':max_repos})
-if not data.get('user'):sys.exit('GitHub user not found in GraphQL')
-c=data['user']['contributionsCollection'] if data else None
-repos=data['user']['repositories']['nodes'] if data else []
-langs=collections.Counter(r['primaryLanguage']['name'] for r in repos if r.get('primaryLanguage') and not r['isFork'])
-issues=c['totalIssueContributions'] if c else None
-prs=c['totalPullRequestContributions'] if c else None
-reviews=c['totalPullRequestReviewContributions'] if c else None
-commits=c['totalCommitContributions'] if c else None
-contrib=c['contributionCalendar']['totalContributions'] if c else None
-restricted=c['restrictedContributionsCount'] if c else None
-stars=sum(r['stargazerCount'] for r in repos) if c else None
-# PR merged, additions/deletions and files changed are not in the contributionsCollection aggregate.
-# Never invent these numbers; the source does not provide them.
-metrics=[('Commits',commits),('Pull requests',prs),('PR reviews',reviews),('Issues',issues),('Contributions',contrib),('Repo stars*',stars)]
-parts=["""<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="800" viewBox="0 0 1000 800" role="img" aria-labelledby="title desc"><title id="title">GitHub engineering metrics</title><desc id="desc">Metrics based on GitHub API contributions over the last 365 days</desc><defs><linearGradient id="bg" x2="1" y2="1"><stop stop-color="#0b1326"/><stop offset="1" stop-color="#183b56"/></linearGradient></defs><rect width="1000" height="800" rx="24" fill="url(#bg)"/><style>text{font-family:Arial,Helvetica,sans-serif}.label{fill:#a6c1da;font-size:18px}.value{fill:#fff;font-size:34px;font-weight:bold}</style>"""]
-parts += [f'<text x="48" y="70" fill="#64ead1" font-size="19">ENGINEERING ACTIVITY · LAST 365 DAYS</text><text x="48" y="130" fill="#fff" font-size="37" font-weight="bold">{esc(cfg["display_name"])}</text><text x="48" y="169" fill="#b6c9e2" font-size="21">{esc(cfg["title"])} · @{esc(user)}</text>']
-for i,(label,val) in enumerate(metrics):
- x=48+(i%3)*309;y=211+(i//3)*125
- parts += [f'<rect x="{x}" y="{y}" width="287" height="106" rx="16" fill="#1c3351" stroke="#345575"/><text x="{x+19}" y="{y+32}" class="label">{esc(label)}</text><text x="{x+19}" y="{y+79}" class="value">{val if val is not None else "N/A"}</text>']
-parts += ['<text x="48" y="500" fill="#fff" font-size="23" font-weight="bold">Contribution calendar</text>']
-if c:
- weeks=c['contributionCalendar']['weeks']
- for wi,w in enumerate(weeks[-53:]):
-  for di,d in enumerate(w['contributionDays']):
-   n=d['contributionCount'];col=['#263a50','#155e63','#0d9488','#2dd4bf','#99f6e4'][min(4,0 if n==0 else 1 if n<3 else 2 if n<6 else 3 if n<10 else 4)]
-   parts.append(f'<rect x="{48+wi*17}" y="{525+di*17}" width="13" height="13" rx="2" fill="{col}"/>')
-else:parts.append('<text x="48" y="555" fill="#fbbf24" font-size="19">Set GITHUB_TOKEN to enable contribution statistics.</text>')
-parts += ['<text x="48" y="685" fill="#fff" font-size="22" font-weight="bold">Primary languages in recent owned repositories</text>']
-if langs:
- total=sum(langs.values());pos=48
- for lang,count in langs.most_common(5):
-  width=round(900*count/total)
-  parts.append(f'<rect x="{pos}" y="708" width="{width}" height="13" fill="{["#5eead4","#60a5fa","#a78bfa","#f59e0b","#fb7185"][len(parts)%5]}"/>');pos+=width
- parts.append(f'<text x="48" y="751" fill="#c5d7e8" font-size="17">{esc(" · ".join(f"{k} {v}" for k,v in langs.most_common(5)))}</text>')
-else:parts.append('<text x="48" y="748" fill="#b6c9e2" font-size="17">No language data available</text>')
-parts.append(f'<text x="48" y="780" fill="#8eabc4" font-size="14">Updated {now.strftime("%Y-%m-%d %H:%M UTC")} · *Stars across up to 100 recent owned repos · Private data depends on token access</text></svg>')
-out=ROOT/'assets'/'metrics.xml';out.write_text(''.join(parts),encoding='utf-8')
-(ROOT/'assets'/'metrics.svg').write_text(''.join(parts),encoding='utf-8')
-print('Wrote',out)
+
+ROOT = Path(__file__).resolve().parent
+QUERY = """query($login:String!,$from:DateTime!,$to:DateTime!,$maxRepos:Int!){user(login:$login){
+contributionsCollection(from:$from,to:$to){totalCommitContributions totalPullRequestContributions
+totalIssueContributions totalPullRequestReviewContributions
+contributionCalendar{totalContributions weeks{contributionDays{date contributionCount}}}}
+repositories(first:$maxRepos,ownerAffiliations:OWNER,orderBy:{field:UPDATED_AT,direction:DESC}){
+nodes{isFork primaryLanguage{name color} stargazerCount}}}}"""
+
+HEAT = ["#1b2a41", "#0e5a63", "#0d9488", "#2dd4bf", "#99f6e4"]
+FALLBACK_COLORS = ["#5eead4", "#60a5fa", "#a78bfa", "#f59e0b", "#fb7185", "#34d399"]
+ACTIVITY = [("Commits", "#2dd4bf"), ("Pull requests", "#60a5fa"), ("Reviews", "#a78bfa"), ("Issues", "#f59e0b")]
+
+
+def esc(value):
+    return html.escape(str(value), quote=True)
+
+
+def graphql(variables, token):
+    req = urllib.request.Request(
+        "https://api.github.com/graphql",
+        data=json.dumps({"query": QUERY, "variables": variables}).encode(),
+        headers={
+            "Accept": "application/json",
+            "Content-Type": "application/json",
+            "Authorization": "Bearer " + token,
+            "User-Agent": "profile-metrics-dashboard",
+        },
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=40) as resp:
+            data = json.load(resp)
+    except urllib.error.HTTPError as err:
+        if err.code == 401:
+            sys.exit("GitHub rejected the token (HTTP 401). Create a new personal access token and update the PROFILE_METRICS secret.")
+        raise
+    if data.get("errors"):
+        raise RuntimeError(str(data["errors"]))
+    return data["data"]
+
+
+def heat_level(n):
+    return 0 if n == 0 else 1 if n < 3 else 2 if n < 6 else 3 if n < 10 else 4
+
+
+def streaks(days):
+    """Return (current, longest) consecutive-day streaks; today with no activity yet doesn't break the current one."""
+    longest = run = 0
+    for day in days:
+        run = run + 1 if day["contributionCount"] else 0
+        longest = max(longest, run)
+    current = 0
+    for day in reversed(days):
+        if day["contributionCount"]:
+            current += 1
+        elif day is not days[-1]:
+            break
+    return current, longest
+
+
+def card(x, y, w, h, delay):
+    return f'<rect class="panel rise" style="animation-delay:{delay}ms" x="{x}" y="{y}" width="{w}" height="{h}" rx="18"/>'
+
+
+def stat_cards(metrics):
+    out = []
+    for i, (label, value, color) in enumerate(metrics):
+        x, y = 48 + (i % 3) * 309, 200 + (i // 3) * 110
+        delay = 150 + i * 90
+        out.append(
+            f'<g class="rise" style="animation-delay:{delay}ms">'
+            f'<rect class="panel" x="{x}" y="{y}" width="287" height="96" rx="18"/>'
+            f'<rect x="{x + 20}" y="{y}" width="48" height="3" rx="1.5" fill="{color}" filter="url(#glow)"/>'
+            f'<text x="{x + 20}" y="{y + 36}" class="label">{esc(label)}</text>'
+            f'<text x="{x + 20}" y="{y + 77}" class="value" fill="{color}">{value:,}</text></g>'
+        )
+    return out
+
+
+def donut(values, total):
+    radius, circ = 58, 2 * math.pi * 58
+    cx, cy = 130, 548
+    out = [card(48, 432, 440, 210, 700), '<text x="72" y="466" class="title">Activity mix</text>',
+           f'<circle cx="{cx}" cy="{cy}" r="{radius}" fill="none" stroke="#1b2a41" stroke-width="16"/>']
+    offset = 0.0
+    for (label, color), value in zip(ACTIVITY, values):
+        length = circ * value / total if total else 0
+        if length:
+            out.append(
+                f'<circle class="arc" style="--c:{circ:.1f};animation-delay:{900 + int(offset)}ms" cx="{cx}" cy="{cy}" r="{radius}" fill="none" '
+                f'stroke="{color}" stroke-width="16" stroke-dasharray="{max(length - 2, 0.1):.1f} {circ:.1f}" '
+                f'stroke-dashoffset="{-offset:.1f}" transform="rotate(-90 {cx} {cy})"/>'
+            )
+        offset += length
+    out.append(f'<text x="{cx}" y="{cy + 8}" text-anchor="middle" class="big">{total:,}</text>')
+    for i, ((label, color), value) in enumerate(zip(ACTIVITY, values)):
+        y = 500 + i * 34
+        pct = f"{100 * value / total:.0f}%" if total else "0%"
+        out.append(
+            f'<circle cx="250" cy="{y - 5}" r="6" fill="{color}"/><text x="268" y="{y}" class="legend">{esc(label)}</text>'
+            f'<text x="460" y="{y}" text-anchor="end" class="legend strong">{pct}</text>'
+        )
+    return out
+
+
+def streak_panel(current, longest, active, best):
+    out = [card(512, 432, 440, 210, 800), '<text x="536" y="466" class="title">Consistency</text>']
+    items = [("Current streak", f"{current}d", "#fb7185"), ("Longest streak", f"{longest}d", "#f59e0b"),
+             ("Active days", f"{active}", "#2dd4bf"), ("Best day", f"{best}", "#a78bfa")]
+    for i, (label, value, color) in enumerate(items):
+        x, y = 536 + (i % 2) * 200, 505 + (i // 2) * 68
+        out.append(f'<text x="{x}" y="{y}" class="label">{label}</text><text x="{x}" y="{y + 34}" class="mid" fill="{color}">{value}</text>')
+    return out
+
+
+def calendar(weeks):
+    out = [card(48, 666, 904, 178, 900), '<text x="72" y="700" class="title">Contribution calendar</text>']
+    month_seen = None
+    for wi, week in enumerate(weeks[-53:]):
+        days = week["contributionDays"]
+        if days:
+            month = days[0]["date"][5:7]
+            if month != month_seen:
+                month_seen = month
+                name = datetime.date.fromisoformat(days[0]["date"]).strftime("%b")
+                out.append(f'<text x="{72 + wi * 16}" y="722" class="tiny">{name}</text>')
+        for di, day in enumerate(days):
+            out.append(
+                f'<rect class="cell" style="animation-delay:{1000 + wi * 18}ms" x="{72 + wi * 16}" y="{732 + di * 15}" '
+                f'width="12" height="12" rx="3" fill="{HEAT[heat_level(day["contributionCount"])]}"/>'
+            )
+    return out
+
+
+def languages(langs, colors):
+    out = [card(48, 868, 904, 100, 1000), '<text x="72" y="902" class="title">Languages</text>']
+    if not langs:
+        return out + ['<text x="72" y="938" class="legend">No language data available</text>']
+    top = langs.most_common(6)
+    total = sum(langs.values())
+    out.append('<clipPath id="bar"><rect x="72" y="914" width="856" height="10" rx="5"/></clipPath><g clip-path="url(#bar)">')
+    pos = 72.0
+    for i, (name, count) in enumerate(top):
+        width = 856 * count / total if i < len(top) - 1 or len(top) < len(langs) else 928 - pos
+        out.append(f'<rect class="grow" x="{pos:.1f}" y="914" width="{width:.1f}" height="10" fill="{colors[name]}"/>')
+        pos += width
+    out.append("</g>")
+    legend_x = 72
+    for name, count in top:
+        out.append(
+            f'<circle cx="{legend_x + 5}" cy="947" r="5" fill="{colors[name]}"/>'
+            f'<text x="{legend_x + 16}" y="952" class="legend">{esc(name)} <tspan class="strong">{100 * count / total:.0f}%</tspan></text>'
+        )
+        legend_x += 24 + 9 * len(name) + 40
+    return out
+
+
+STYLE = """
+text{font-family:'Segoe UI',Inter,Arial,Helvetica,sans-serif}
+.panel{fill:#ffffff0d;stroke:#ffffff1f}
+.label{fill:#9db4cc;font-size:15px;letter-spacing:.3px}
+.value{font-size:34px;font-weight:700}
+.title{fill:#fff;font-size:18px;font-weight:600}
+.legend{fill:#c5d7e8;font-size:14px}.strong{fill:#fff;font-weight:600}
+.tiny{fill:#7b93ab;font-size:11px}
+.big{fill:#fff;font-size:26px;font-weight:700}
+.mid{font-size:28px;font-weight:700}
+.rise{animation:rise .8s cubic-bezier(.2,.8,.2,1) both}
+.cell{animation:pop .5s ease-out both}
+.arc{animation:draw 1.2s ease-out both}
+.grow{animation:fade 1s ease-out 1.2s both}
+.dot{animation:pulse 2s ease-in-out infinite}
+.blob{animation:drift 14s ease-in-out infinite alternate}
+@keyframes rise{from{opacity:0;transform:translateY(14px)}to{opacity:1;transform:none}}
+@keyframes pop{from{opacity:0;transform:scale(.4)}to{opacity:1;transform:none}}
+@keyframes draw{from{stroke-dasharray:0 var(--c)}}
+@keyframes fade{from{opacity:0}to{opacity:1}}
+@keyframes pulse{50%{opacity:.25}}
+@keyframes drift{to{transform:translate(60px,30px)}}
+@media (prefers-reduced-motion:reduce){*{animation:none!important}}
+"""
+
+
+def main():
+    cfg = json.loads((ROOT / "config.json").read_text())
+    user = cfg["github_username"].strip()
+    token = os.getenv("GITHUB_TOKEN", "")
+    if not user or user == "YOUR_GITHUB_USERNAME":
+        sys.exit("Set github_username in config.json first.")
+    if not token.strip():
+        sys.exit("Set GITHUB_TOKEN to a valid GitHub token before generating metrics.")
+    max_repos = cfg.get("max_repos", 100)
+    if type(max_repos) is not int or not 1 <= max_repos <= 100:
+        sys.exit("max_repos must be an integer between 1 and 100.")
+
+    now = datetime.datetime.now(datetime.timezone.utc)
+    start = now - datetime.timedelta(days=365)
+    data = graphql({"login": user, "from": start.isoformat(), "to": now.isoformat(), "maxRepos": max_repos}, token)
+    if not data.get("user"):
+        sys.exit("GitHub user not found in GraphQL")
+
+    c = data["user"]["contributionsCollection"]
+    repos = data["user"]["repositories"]["nodes"]
+    weeks = c["contributionCalendar"]["weeks"]
+    days = [d for w in weeks for d in w["contributionDays"]]
+    current, longest = streaks(days) if days else (0, 0)
+    active = sum(1 for d in days if d["contributionCount"])
+    best = max((d["contributionCount"] for d in days), default=0)
+
+    own = [r for r in repos if r.get("primaryLanguage") and not r["isFork"]]
+    langs = collections.Counter(r["primaryLanguage"]["name"] for r in own)
+    colors = {}
+    for r in own:
+        lang = r["primaryLanguage"]
+        colors.setdefault(lang["name"], lang.get("color") or FALLBACK_COLORS[len(colors) % len(FALLBACK_COLORS)])
+
+    activity = [c["totalCommitContributions"], c["totalPullRequestContributions"],
+                c["totalPullRequestReviewContributions"], c["totalIssueContributions"]]
+    stars = sum(r["stargazerCount"] for r in repos)
+    metrics = [("Commits", activity[0], "#2dd4bf"), ("Pull requests", activity[1], "#60a5fa"),
+               ("PR reviews", activity[2], "#a78bfa"), ("Issues", activity[3], "#f59e0b"),
+               ("Contributions", c["contributionCalendar"]["totalContributions"], "#fb7185"),
+               ("Repo stars*", stars, "#fde047")]
+
+    parts = [
+        '<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="1010" viewBox="0 0 1000 1010" role="img" aria-labelledby="t d">'
+        '<title id="t">GitHub engineering metrics</title>'
+        '<desc id="d">Contributions, streaks and languages from the GitHub API over the last 365 days</desc>'
+        '<defs><linearGradient id="bg" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#070d1c"/><stop offset="1" stop-color="#10304a"/></linearGradient>'
+        '<linearGradient id="name" x1="0" x2="1"><stop stop-color="#5eead4"/><stop offset=".5" stop-color="#60a5fa"/><stop offset="1" stop-color="#c4b5fd"/></linearGradient>'
+        '<radialGradient id="g1"><stop stop-color="#2dd4bf" stop-opacity=".35"/><stop offset="1" stop-color="#2dd4bf" stop-opacity="0"/></radialGradient>'
+        '<radialGradient id="g2"><stop stop-color="#8b5cf6" stop-opacity=".3"/><stop offset="1" stop-color="#8b5cf6" stop-opacity="0"/></radialGradient>'
+        '<filter id="glow"><feGaussianBlur stdDeviation="3"/></filter></defs>'
+        f'<style>{STYLE}</style>'
+        '<rect width="1000" height="1010" rx="26" fill="url(#bg)"/>'
+        '<circle class="blob" cx="150" cy="120" r="260" fill="url(#g1)"/><circle class="blob" cx="880" cy="760" r="300" fill="url(#g2)"/>',
+        '<circle class="dot" cx="56" cy="62" r="5" fill="#2dd4bf"/>'
+        '<text x="70" y="67" fill="#5eead4" font-size="14" letter-spacing="3">LIVE · LAST 365 DAYS</text>'
+        f'<text x="48" y="124" font-size="40" font-weight="700" fill="url(#name)">{esc(cfg["display_name"])}</text>'
+        f'<text x="48" y="158" fill="#b6c9e2" font-size="19">{esc(cfg["title"])} · @{esc(user)}</text>',
+    ]
+    parts += stat_cards(metrics)
+    parts += donut(activity, sum(activity))
+    parts += streak_panel(current, longest, active, best)
+    parts += calendar(weeks)
+    parts += languages(langs, colors)
+    parts.append(
+        f'<text x="48" y="996" fill="#7b93ab" font-size="12">Updated {now:%Y-%m-%d %H:%M} UTC · '
+        f'*Stars across up to {max_repos} recent owned repos · Private data depends on token access</text></svg>'
+    )
+
+    svg = "".join(parts)
+    (ROOT / "assets" / "metrics.xml").write_text(svg, encoding="utf-8")
+    (ROOT / "assets" / "metrics.svg").write_text(svg, encoding="utf-8")
+    print("Wrote", ROOT / "assets" / "metrics.svg")
+
+
+main()
