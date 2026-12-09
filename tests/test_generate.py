@@ -78,18 +78,24 @@ class GenerateTests(unittest.TestCase):
         def connection(nodes, cursor=None):
             return {"nodes": nodes, "pageInfo": {"hasNextPage": cursor is not None, "endCursor": cursor}}
 
-        first_pr = {"id": "pr-1", "createdAt": "2024-01-01T00:00:00Z", "commits": connection([
+        first_pr = {"id": "pr-1", "url": "https://github.com/acme/demo/pull/1",
+                    "createdAt": "2024-01-01T00:00:00Z", "commits": connection([
             entry("shared"), entry("pr-only"), entry("other", "other-user"),
             entry("old", date="2022-02-27T23:59:59Z")], "more-commits")}
-        second_pr = {"id": "pr-2", "createdAt": "2023-01-01T00:00:00Z",
+        second_pr = {"id": "pr-2", "url": "https://github.com/acme/demo/pull/2", "createdAt": "2023-01-01T00:00:00Z",
                      "commits": connection([entry("pr-only")])}
+        third_pr = {"id": "pr-3", "url": "https://github.com/acme/demo/pull/3", "createdAt": "2023-01-01T00:00:00Z",
+                    "commits": connection([entry("search-pr-only")])}
         responses = [
             io.BytesIO(json.dumps(self.graphql_response()).encode()),
             io.BytesIO(json.dumps({"total_count": 2, "incomplete_results": True,
                                    "items": [{"sha": "shared"}, {"sha": "search-only"}]}).encode()),
+            io.BytesIO(json.dumps({"total_count": 2, "incomplete_results": False,
+                                   "items": [{"html_url": first_pr["url"]}, {"html_url": third_pr["url"]}]}).encode()),
             io.BytesIO(json.dumps({"data": {"user": {"pullRequests": connection([first_pr], "more-prs")}}}).encode()),
             io.BytesIO(json.dumps({"data": {"node": {"commits": connection([entry("next-page")])}}}).encode()),
             io.BytesIO(json.dumps({"data": {"user": {"pullRequests": connection([second_pr])}}}).encode()),
+            io.BytesIO(json.dumps({"data": {"repository": {"pullRequest": third_pr}}}).encode()),
         ]
         with patch.dict(os.environ, {"GITHUB_TOKEN": "test-token"}), \
              patch("datetime.datetime", FixedDateTime), \
@@ -97,7 +103,7 @@ class GenerateTests(unittest.TestCase):
              contextlib.redirect_stderr(io.StringIO()) as errors:
             self.run_generator()
 
-        self.assertEqual(urlopen.call_count, 5)
+        self.assertEqual(urlopen.call_count, 7)
         request = urlopen.call_args_list[0].args[0]
         self.assertEqual(request.full_url, "https://api.github.com/graphql")
         query = json.loads(request.data)["query"]
@@ -114,16 +120,18 @@ class GenerateTests(unittest.TestCase):
         self.assertIn("contributionTypes:[COMMIT,PULL_REQUEST]", query)
         self.assertIn("languages(first:100", query)
         commit_request = urlopen.call_args_list[1].args[0]
-        pr_request = urlopen.call_args_list[2].args[0]
+        pr_request = urlopen.call_args_list[3].args[0]
         commit_url = urllib.parse.urlsplit(commit_request.full_url)
         self.assertEqual(commit_url.path, "/search/commits")
         self.assertEqual(pr_request.full_url, "https://api.github.com/graphql")
         self.assertEqual(urllib.parse.parse_qs(commit_url.query)["q"], [
             "author:example author-date:2022-02-28..2024-02-29"])
-        self.assertEqual(json.loads(urlopen.call_args_list[3].args[0].data)["variables"],
+        self.assertEqual(json.loads(urlopen.call_args_list[4].args[0].data)["variables"],
                          {"id": "pr-1", "cursor": "more-commits"})
-        self.assertEqual(json.loads(urlopen.call_args_list[4].args[0].data)["variables"]["cursor"], "more-prs")
-        for call in (urlopen.call_args_list[2], urlopen.call_args_list[3]):
+        self.assertEqual(json.loads(urlopen.call_args_list[5].args[0].data)["variables"]["cursor"], "more-prs")
+        self.assertEqual(json.loads(urlopen.call_args_list[6].args[0].data)["variables"],
+                         {"owner": "acme", "name": "demo", "number": 3})
+        for call in (urlopen.call_args_list[3], urlopen.call_args_list[4], urlopen.call_args_list[6]):
             graphql_query = json.loads(call.args[0].data)["query"]
             self.assertEqual(graphql_query.count("{"), graphql_query.count("}"))
         self.assertIn("GitHub commits search returned incomplete results", errors.getvalue())
@@ -143,8 +151,8 @@ class GenerateTests(unittest.TestCase):
         self.assertIn(">90%</tspan>", svg)
         self.assertIn("Commits (2y, partial)", svg)
         self.assertIn("Pull requests (2y)", svg)
-        self.assertIn(">4</text>", svg)
-        self.assertIn(">2</text>", svg)
+        self.assertIn('class="value" fill="#2dd4bf">5</text>', svg)
+        self.assertIn('class="value" fill="#60a5fa">3</text>', svg)
         self.assertIn("Search results incomplete", svg)
         self.assertIn("Activity mix (1y)", svg)
         self.assertIn("Contribution calendar (1y)", svg)
@@ -164,6 +172,7 @@ class GenerateTests(unittest.TestCase):
                                    "items": [{"sha": f"sha-{i}"} for i in range(100)]}).encode()),
             io.BytesIO(json.dumps({"total_count": 101, "incomplete_results": False,
                                    "items": [{"sha": "sha-100"}]}).encode()),
+            io.BytesIO(json.dumps({"total_count": 0, "incomplete_results": False, "items": []}).encode()),
             io.BytesIO(json.dumps({"data": {"user": {"pullRequests": {
                 "nodes": [{"id": "old-pr", "createdAt": "2022-02-27T23:59:59Z"}],
                 "pageInfo": {"hasNextPage": True, "endCursor": "older"},
@@ -173,7 +182,7 @@ class GenerateTests(unittest.TestCase):
              patch("datetime.datetime", FixedDateTime), \
              patch("urllib.request.urlopen", side_effect=responses) as urlopen:
             self.run_generator()
-        self.assertEqual(urlopen.call_count, 4)
+        self.assertEqual(urlopen.call_count, 5)
         query = urllib.parse.urlsplit(urlopen.call_args_list[2].args[0].full_url).query
         self.assertEqual(urllib.parse.parse_qs(query)["page"], ["2"])
         svg = (self.root / "assets" / "metrics.svg").read_text()

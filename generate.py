@@ -30,8 +30,13 @@ nodes{isFork languages(first:100,orderBy:{field:SIZE,direction:DESC}){edges{size
 PR_QUERY = """query($login:String!,$cursor:String){user(login:$login){
 pullRequests(first:20,after:$cursor,orderBy:{field:CREATED_AT,direction:DESC}){
 pageInfo{hasNextPage endCursor}
-nodes{id createdAt commits(first:100){pageInfo{hasNextPage endCursor}
+nodes{id url createdAt commits(first:100){pageInfo{hasNextPage endCursor}
 nodes{commit{oid authoredDate author{user{id}}}}}}}}}"""
+
+PR_BY_NUMBER_QUERY = """query($owner:String!,$name:String!,$number:Int!){
+repository(owner:$owner,name:$name){pullRequest(number:$number){id url createdAt
+commits(first:100){pageInfo{hasNextPage endCursor}
+nodes{commit{oid authoredDate author{user{id}}}}}}}}"""
 
 PR_COMMITS_QUERY = """query($id:ID!,$cursor:String){node(id:$id){... on PullRequest{
 commits(first:100,after:$cursor){pageInfo{hasNextPage endCursor}
@@ -69,13 +74,13 @@ def graphql(variables, token, query=QUERY):
     return data["data"]
 
 
-def indexed_commits(query, token):
-    commits = set()
+def search_items(kind, query, item_key, token):
+    items = set()
     incomplete = False
     for page in range(1, 11):
         params = urllib.parse.urlencode({"q": query, "per_page": 100, "page": page})
         req = urllib.request.Request(
-            f"https://api.github.com/search/commits?{params}",
+            f"https://api.github.com/search/{kind}?{params}",
             headers={
                 "Accept": "application/vnd.github+json",
                 "Authorization": "Bearer " + token,
@@ -86,18 +91,18 @@ def indexed_commits(query, token):
             data = json.load(resp)
         if (type(data.get("total_count")) is not int or data["total_count"] < 0
                 or type(data.get("incomplete_results")) is not bool or not isinstance(data.get("items"), list)):
-            raise RuntimeError("Invalid GitHub commits search response")
+            raise RuntimeError(f"Invalid GitHub {kind} search response")
         incomplete = incomplete or data["incomplete_results"]
-        commits.update(item["sha"] for item in data["items"])
+        items.update(item[item_key] for item in data["items"])
         if page * 100 >= data["total_count"]:
             break
         if not data["items"]:
-            raise RuntimeError("GitHub commits search returned an empty page before the end")
+            raise RuntimeError(f"GitHub {kind} search returned an empty page before the end")
     else:
         incomplete = True
     if incomplete:
-        print("Warning: GitHub commits search returned incomplete results.", file=sys.stderr)
-    return commits, incomplete
+        print(f"Warning: GitHub {kind} search returned incomplete results.", file=sys.stderr)
+    return items, incomplete
 
 
 def next_cursor(connection):
@@ -109,40 +114,57 @@ def next_cursor(connection):
     return info["endCursor"]
 
 
-def pull_request_activity(user, user_id, start, end, token):
+def pull_request_activity(user, user_id, start, end, searched_urls, token):
     commits = set()
-    count = 0
+    seen = set()
+
+    def collect(pr):
+        created = datetime.datetime.fromisoformat(pr["createdAt"].replace("Z", "+00:00")).date()
+        if not start <= created <= end or pr["url"] in seen:
+            return
+        seen.add(pr["url"])
+        connection = pr["commits"]
+        while True:
+            for entry in connection["nodes"]:
+                commit = entry["commit"]
+                author = commit["author"]
+                authored = datetime.datetime.fromisoformat(commit["authoredDate"].replace("Z", "+00:00")).date()
+                if author and author["user"] and author["user"]["id"] == user_id and start <= authored <= end:
+                    commits.add(commit["oid"])
+            commit_cursor = next_cursor(connection)
+            if commit_cursor is None:
+                break
+            data = graphql({"id": pr["id"], "cursor": commit_cursor}, token, PR_COMMITS_QUERY)
+            if not data.get("node"):
+                raise RuntimeError("GitHub pull request not found while fetching commits")
+            connection = data["node"]["commits"]
+
     cursor = None
     while True:
         data = graphql({"login": user, "cursor": cursor}, token, PR_QUERY)
         if not data.get("user"):
             raise RuntimeError("GitHub user not found while fetching pull requests")
         pull_requests = data["user"]["pullRequests"]
+        reached_start = False
         for pr in pull_requests["nodes"]:
             created = datetime.datetime.fromisoformat(pr["createdAt"].replace("Z", "+00:00")).date()
             if created < start:
-                return count, commits
-            if created > end:
-                continue
-            count += 1
-            connection = pr["commits"]
-            while True:
-                for entry in connection["nodes"]:
-                    commit = entry["commit"]
-                    author = commit["author"]
-                    authored = datetime.datetime.fromisoformat(commit["authoredDate"].replace("Z", "+00:00")).date()
-                    if author and author["user"] and author["user"]["id"] == user_id and start <= authored <= end:
-                        commits.add(commit["oid"])
-                commit_cursor = next_cursor(connection)
-                if commit_cursor is None:
-                    break
-                data = graphql({"id": pr["id"], "cursor": commit_cursor}, token, PR_COMMITS_QUERY)
-                if not data.get("node"):
-                    raise RuntimeError("GitHub pull request not found while fetching commits")
-                connection = data["node"]["commits"]
+                reached_start = True
+                break
+            collect(pr)
         cursor = next_cursor(pull_requests)
-        if cursor is None:
-            return count, commits
+        if reached_start or cursor is None:
+            break
+    for url in sorted(searched_urls - seen):
+        parsed = urllib.parse.urlsplit(url)
+        parts = parsed.path.strip("/").split("/")
+        if parsed.scheme != "https" or parsed.netloc != "github.com" or len(parts) != 4 or parts[2] != "pull" or not parts[3].isdigit():
+            raise RuntimeError("GitHub search returned an invalid pull request URL")
+        data = graphql({"owner": parts[0], "name": parts[1], "number": int(parts[3])}, token, PR_BY_NUMBER_QUERY)
+        if not data.get("repository") or not data["repository"].get("pullRequest"):
+            raise RuntimeError("GitHub pull request from search is not accessible")
+        collect(data["repository"]["pullRequest"])
+    return len(seen), commits
 
 
 def two_year_start(today):
@@ -352,8 +374,9 @@ def main():
 
     start_date = two_year_start(now.date())
     date_range = f"{start_date}..{now.date()}"
-    commits, commits_incomplete = indexed_commits(f"author:{user} author-date:{date_range}", token)
-    pull_requests, pr_commits = pull_request_activity(user, data["user"]["id"], start_date, now.date(), token)
+    commits, commits_incomplete = search_items("commits", f"author:{user} author-date:{date_range}", "sha", token)
+    pr_urls, prs_incomplete = search_items("issues", f"is:pr author:{user} created:{date_range}", "html_url", token)
+    pull_requests, pr_commits = pull_request_activity(user, data["user"]["id"], start_date, now.date(), pr_urls, token)
     commits.update(pr_commits)
 
     c = data["user"]["contributionsCollection"]
@@ -406,7 +429,7 @@ def main():
     parts += streak_panel(current, longest, active, best)
     parts += calendar(weeks)
     parts += languages(langs, colors)
-    search_note = "Search results incomplete" if commits_incomplete else "Commits outside indexed history and your PRs are excluded"
+    search_note = "Search results incomplete" if commits_incomplete or prs_incomplete else "Commits outside indexed history and your PRs are excluded"
     parts.append(
         f'<text x="48" y="992" fill="#7b93ab" font-size="12">Commits include your PR commits · {search_note}</text>'
         f'<text x="48" y="1011" fill="#7b93ab" font-size="12">Updated {now:%Y-%m-%d %H:%M} UTC · '

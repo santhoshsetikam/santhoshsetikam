@@ -13,7 +13,7 @@ Generate locally with `GITHUB_TOKEN=... python3 generate.py`. Run the tests with
 
 ## What is measured
 
-- Opened PRs across the last two calendar years, including today, are paginated from your GitHub account. Commit totals combine deduplicated default-branch search results with your authored commits from those PRs, including commits that were squash-merged. They remain partial: GitHub search is limited to 1,000 results and up to 4,000 repositories, and commits outside your PRs or indexed default branches are excluded. Data is limited to repositories visible to the token.
+- Opened PRs across the last two calendar years, including today, combine paginated account and search results. Commit totals combine deduplicated default-branch search results with your authored commits from those PRs, including commits that were squash-merged. They remain partial: GitHub search is limited to 1,000 results and up to 4,000 repositories, and commits outside your PRs or indexed default branches are excluded. Data is limited to repositories visible to the token.
 - PR reviews, opened issues, activity mix, streaks and the contribution calendar use GitHub's contribution counts over a rolling 365 days. These count only contribution-eligible activity and require the token's `read:user` scope for private and internal contributions.
 - Stars on up to `max_repos` (1–100, set in `config.json`) recently updated owned repositories.
 - Languages weighted by code size across up to `max_repos` recently updated, non-fork repositories with your commits or pull requests. The `PROFILE_METRICS` token must have read access to private or internal repositories for them to count.
