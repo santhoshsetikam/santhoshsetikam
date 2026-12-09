@@ -37,6 +37,7 @@ class GenerateTests(unittest.TestCase):
 
     def graphql_response(self):
         return {"data": {"user": {
+            "id": "user-1",
             "contributionsCollection": {
                 "totalCommitContributions": 5,
                 "totalPullRequestContributions": 2,
@@ -65,16 +66,30 @@ class GenerateTests(unittest.TestCase):
             ]},
         }}}
 
-    def test_generates_assets_with_two_year_author_search(self):
+    def test_generates_assets_with_paginated_pr_commits(self):
         class FixedDateTime(datetime.datetime):
             @classmethod
             def now(cls, tz=None):
                 return cls(2024, 2, 29, 12, 0, tzinfo=tz)
 
+        def entry(oid, user="user-1", date="2023-01-01T00:00:00Z"):
+            return {"commit": {"oid": oid, "authoredDate": date, "author": {"user": {"id": user}}}}
+
+        def connection(nodes, cursor=None):
+            return {"nodes": nodes, "pageInfo": {"hasNextPage": cursor is not None, "endCursor": cursor}}
+
+        first_pr = {"id": "pr-1", "createdAt": "2024-01-01T00:00:00Z", "commits": connection([
+            entry("shared"), entry("pr-only"), entry("other", "other-user"),
+            entry("old", date="2022-02-27T23:59:59Z")], "more-commits")}
+        second_pr = {"id": "pr-2", "createdAt": "2023-01-01T00:00:00Z",
+                     "commits": connection([entry("pr-only")])}
         responses = [
             io.BytesIO(json.dumps(self.graphql_response()).encode()),
-            io.BytesIO(json.dumps({"total_count": 123, "incomplete_results": True}).encode()),
-            io.BytesIO(json.dumps({"total_count": 45, "incomplete_results": False}).encode()),
+            io.BytesIO(json.dumps({"total_count": 2, "incomplete_results": True,
+                                   "items": [{"sha": "shared"}, {"sha": "search-only"}]}).encode()),
+            io.BytesIO(json.dumps({"data": {"user": {"pullRequests": connection([first_pr], "more-prs")}}}).encode()),
+            io.BytesIO(json.dumps({"data": {"node": {"commits": connection([entry("next-page")])}}}).encode()),
+            io.BytesIO(json.dumps({"data": {"user": {"pullRequests": connection([second_pr])}}}).encode()),
         ]
         with patch.dict(os.environ, {"GITHUB_TOKEN": "test-token"}), \
              patch("datetime.datetime", FixedDateTime), \
@@ -82,7 +97,7 @@ class GenerateTests(unittest.TestCase):
              contextlib.redirect_stderr(io.StringIO()) as errors:
             self.run_generator()
 
-        self.assertEqual(urlopen.call_count, 3)
+        self.assertEqual(urlopen.call_count, 5)
         request = urlopen.call_args_list[0].args[0]
         self.assertEqual(request.full_url, "https://api.github.com/graphql")
         query = json.loads(request.data)["query"]
@@ -101,13 +116,16 @@ class GenerateTests(unittest.TestCase):
         commit_request = urlopen.call_args_list[1].args[0]
         pr_request = urlopen.call_args_list[2].args[0]
         commit_url = urllib.parse.urlsplit(commit_request.full_url)
-        pr_url = urllib.parse.urlsplit(pr_request.full_url)
         self.assertEqual(commit_url.path, "/search/commits")
-        self.assertEqual(pr_url.path, "/search/issues")
+        self.assertEqual(pr_request.full_url, "https://api.github.com/graphql")
         self.assertEqual(urllib.parse.parse_qs(commit_url.query)["q"], [
             "author:example author-date:2022-02-28..2024-02-29"])
-        self.assertEqual(urllib.parse.parse_qs(pr_url.query)["q"], [
-            "is:pr author:example created:2022-02-28..2024-02-29"])
+        self.assertEqual(json.loads(urlopen.call_args_list[3].args[0].data)["variables"],
+                         {"id": "pr-1", "cursor": "more-commits"})
+        self.assertEqual(json.loads(urlopen.call_args_list[4].args[0].data)["variables"]["cursor"], "more-prs")
+        for call in (urlopen.call_args_list[2], urlopen.call_args_list[3]):
+            graphql_query = json.loads(call.args[0].data)["query"]
+            self.assertEqual(graphql_query.count("{"), graphql_query.count("}"))
         self.assertIn("GitHub commits search returned incomplete results", errors.getvalue())
         svg = (self.root / "assets" / "metrics.svg").read_text()
         self.assertEqual(svg, (self.root / "assets" / "metrics.xml").read_text())
@@ -123,16 +141,44 @@ class GenerateTests(unittest.TestCase):
         self.assertIn(">7</text>", svg)
         self.assertIn(">2d</text>", svg)
         self.assertIn(">90%</tspan>", svg)
-        self.assertIn("Commits (2y, indexed)", svg)
-        self.assertIn("Pull requests (2y, indexed)", svg)
-        self.assertIn(">123</text>", svg)
-        self.assertIn(">45</text>", svg)
+        self.assertIn("Commits (2y, partial)", svg)
+        self.assertIn("Pull requests (2y)", svg)
+        self.assertIn(">4</text>", svg)
+        self.assertIn(">2</text>", svg)
         self.assertIn("Search results incomplete", svg)
         self.assertIn("Activity mix (1y)", svg)
         self.assertIn("Contribution calendar (1y)", svg)
         projects = (self.root / "assets" / "projects.svg").read_text()
         ET.fromstring(projects)
         self.assertIn("A demo project", projects)
+
+    def test_search_pages_and_stops_at_old_pull_requests(self):
+        class FixedDateTime(datetime.datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return cls(2024, 2, 29, 12, 0, tzinfo=tz)
+
+        responses = [
+            io.BytesIO(json.dumps(self.graphql_response()).encode()),
+            io.BytesIO(json.dumps({"total_count": 101, "incomplete_results": False,
+                                   "items": [{"sha": f"sha-{i}"} for i in range(100)]}).encode()),
+            io.BytesIO(json.dumps({"total_count": 101, "incomplete_results": False,
+                                   "items": [{"sha": "sha-100"}]}).encode()),
+            io.BytesIO(json.dumps({"data": {"user": {"pullRequests": {
+                "nodes": [{"id": "old-pr", "createdAt": "2022-02-27T23:59:59Z"}],
+                "pageInfo": {"hasNextPage": True, "endCursor": "older"},
+            }}}}).encode()),
+        ]
+        with patch.dict(os.environ, {"GITHUB_TOKEN": "test-token"}), \
+             patch("datetime.datetime", FixedDateTime), \
+             patch("urllib.request.urlopen", side_effect=responses) as urlopen:
+            self.run_generator()
+        self.assertEqual(urlopen.call_count, 4)
+        query = urllib.parse.urlsplit(urlopen.call_args_list[2].args[0].full_url).query
+        self.assertEqual(urllib.parse.parse_qs(query)["page"], ["2"])
+        svg = (self.root / "assets" / "metrics.svg").read_text()
+        self.assertIn('class="value" fill="#2dd4bf">101</text>', svg)
+        self.assertIn('class="value" fill="#60a5fa">0</text>', svg)
 
     def test_invalid_search_response_does_not_overwrite_assets(self):
         svg = self.root / "assets" / "metrics.svg"

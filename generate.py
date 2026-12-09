@@ -18,7 +18,7 @@ import urllib.request
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
-QUERY = """query($login:String!,$from:DateTime!,$to:DateTime!,$maxRepos:Int!){user(login:$login){
+QUERY = """query($login:String!,$from:DateTime!,$to:DateTime!,$maxRepos:Int!){user(login:$login){id
 contributionsCollection(from:$from,to:$to){totalCommitContributions totalPullRequestContributions
 totalIssueContributions totalPullRequestReviewContributions
 contributionCalendar{totalContributions weeks{contributionDays{date contributionCount}}}}
@@ -26,6 +26,16 @@ repositories(first:$maxRepos,ownerAffiliations:OWNER,orderBy:{field:UPDATED_AT,d
 nodes{name description isFork isPrivate pushedAt stargazerCount primaryLanguage{name color}}}
 repositoriesContributedTo(first:$maxRepos,includeUserRepositories:true,contributionTypes:[COMMIT,PULL_REQUEST],orderBy:{field:UPDATED_AT,direction:DESC}){
 nodes{isFork languages(first:100,orderBy:{field:SIZE,direction:DESC}){edges{size node{name color}}}}}}}"""
+
+PR_QUERY = """query($login:String!,$cursor:String){user(login:$login){
+pullRequests(first:20,after:$cursor,orderBy:{field:CREATED_AT,direction:DESC}){
+pageInfo{hasNextPage endCursor}
+nodes{id createdAt commits(first:100){pageInfo{hasNextPage endCursor}
+nodes{commit{oid authoredDate author{user{id}}}}}}}}}"""
+
+PR_COMMITS_QUERY = """query($id:ID!,$cursor:String){node(id:$id){... on PullRequest{
+commits(first:100,after:$cursor){pageInfo{hasNextPage endCursor}
+nodes{commit{oid authoredDate author{user{id}}}}}}}}"""
 
 HEAT = ["#1b2a41", "#0e5a63", "#0d9488", "#2dd4bf", "#99f6e4"]
 FALLBACK_COLORS = ["#5eead4", "#60a5fa", "#a78bfa", "#f59e0b", "#fb7185", "#34d399"]
@@ -36,10 +46,10 @@ def esc(value):
     return html.escape(str(value), quote=True)
 
 
-def graphql(variables, token):
+def graphql(variables, token, query=QUERY):
     req = urllib.request.Request(
         "https://api.github.com/graphql",
-        data=json.dumps({"query": QUERY, "variables": variables}).encode(),
+        data=json.dumps({"query": query, "variables": variables}).encode(),
         headers={
             "Accept": "application/json",
             "Content-Type": "application/json",
@@ -59,23 +69,80 @@ def graphql(variables, token):
     return data["data"]
 
 
-def search_count(kind, query, token):
-    params = urllib.parse.urlencode({"q": query, "per_page": 1})
-    req = urllib.request.Request(
-        f"https://api.github.com/search/{kind}?{params}",
-        headers={
-            "Accept": "application/vnd.github+json",
-            "Authorization": "Bearer " + token,
-            "User-Agent": "profile-metrics-dashboard",
-        },
-    )
-    with urllib.request.urlopen(req, timeout=40) as resp:
-        data = json.load(resp)
-    if type(data.get("total_count")) is not int or data["total_count"] < 0 or type(data.get("incomplete_results")) is not bool:
-        raise RuntimeError(f"Invalid GitHub {kind} search response")
-    if data["incomplete_results"]:
-        print(f"Warning: GitHub {kind} search returned incomplete results.", file=sys.stderr)
-    return data["total_count"], data["incomplete_results"]
+def indexed_commits(query, token):
+    commits = set()
+    incomplete = False
+    for page in range(1, 11):
+        params = urllib.parse.urlencode({"q": query, "per_page": 100, "page": page})
+        req = urllib.request.Request(
+            f"https://api.github.com/search/commits?{params}",
+            headers={
+                "Accept": "application/vnd.github+json",
+                "Authorization": "Bearer " + token,
+                "User-Agent": "profile-metrics-dashboard",
+            },
+        )
+        with urllib.request.urlopen(req, timeout=40) as resp:
+            data = json.load(resp)
+        if (type(data.get("total_count")) is not int or data["total_count"] < 0
+                or type(data.get("incomplete_results")) is not bool or not isinstance(data.get("items"), list)):
+            raise RuntimeError("Invalid GitHub commits search response")
+        incomplete = incomplete or data["incomplete_results"]
+        commits.update(item["sha"] for item in data["items"])
+        if page * 100 >= data["total_count"]:
+            break
+        if not data["items"]:
+            raise RuntimeError("GitHub commits search returned an empty page before the end")
+    else:
+        incomplete = True
+    if incomplete:
+        print("Warning: GitHub commits search returned incomplete results.", file=sys.stderr)
+    return commits, incomplete
+
+
+def next_cursor(connection):
+    info = connection["pageInfo"]
+    if not info["hasNextPage"]:
+        return None
+    if not info["endCursor"]:
+        raise RuntimeError("GitHub returned a missing pagination cursor")
+    return info["endCursor"]
+
+
+def pull_request_activity(user, user_id, start, end, token):
+    commits = set()
+    count = 0
+    cursor = None
+    while True:
+        data = graphql({"login": user, "cursor": cursor}, token, PR_QUERY)
+        if not data.get("user"):
+            raise RuntimeError("GitHub user not found while fetching pull requests")
+        pull_requests = data["user"]["pullRequests"]
+        for pr in pull_requests["nodes"]:
+            created = datetime.datetime.fromisoformat(pr["createdAt"].replace("Z", "+00:00")).date()
+            if created < start:
+                return count, commits
+            if created > end:
+                continue
+            count += 1
+            connection = pr["commits"]
+            while True:
+                for entry in connection["nodes"]:
+                    commit = entry["commit"]
+                    author = commit["author"]
+                    authored = datetime.datetime.fromisoformat(commit["authoredDate"].replace("Z", "+00:00")).date()
+                    if author and author["user"] and author["user"]["id"] == user_id and start <= authored <= end:
+                        commits.add(commit["oid"])
+                commit_cursor = next_cursor(connection)
+                if commit_cursor is None:
+                    break
+                data = graphql({"id": pr["id"], "cursor": commit_cursor}, token, PR_COMMITS_QUERY)
+                if not data.get("node"):
+                    raise RuntimeError("GitHub pull request not found while fetching commits")
+                connection = data["node"]["commits"]
+        cursor = next_cursor(pull_requests)
+        if cursor is None:
+            return count, commits
 
 
 def two_year_start(today):
@@ -283,9 +350,11 @@ def main():
     if not data.get("user"):
         sys.exit("GitHub user not found in GraphQL")
 
-    date_range = f"{two_year_start(now.date())}..{now.date()}"
-    commits, commits_incomplete = search_count("commits", f"author:{user} author-date:{date_range}", token)
-    pull_requests, prs_incomplete = search_count("issues", f"is:pr author:{user} created:{date_range}", token)
+    start_date = two_year_start(now.date())
+    date_range = f"{start_date}..{now.date()}"
+    commits, commits_incomplete = indexed_commits(f"author:{user} author-date:{date_range}", token)
+    pull_requests, pr_commits = pull_request_activity(user, data["user"]["id"], start_date, now.date(), token)
+    commits.update(pr_commits)
 
     c = data["user"]["contributionsCollection"]
     repos = data["user"]["repositories"]["nodes"]
@@ -310,7 +379,7 @@ def main():
     activity = [c["totalCommitContributions"], c["totalPullRequestContributions"],
                 c["totalPullRequestReviewContributions"], c["totalIssueContributions"]]
     stars = sum(r["stargazerCount"] for r in repos)
-    metrics = [("Commits (2y, indexed)", commits, "#2dd4bf"), ("Pull requests (2y, indexed)", pull_requests, "#60a5fa"),
+    metrics = [("Commits (2y, partial)", len(commits), "#2dd4bf"), ("Pull requests (2y)", pull_requests, "#60a5fa"),
                ("PR reviews (1y)", activity[2], "#a78bfa"), ("Issues (1y)", activity[3], "#f59e0b"),
                ("Contributions (1y)", c["contributionCalendar"]["totalContributions"], "#fb7185"),
                ("Repo stars*", stars, "#fde047")]
@@ -318,7 +387,7 @@ def main():
     parts = [
         '<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="1030" viewBox="0 0 1000 1030" role="img" aria-labelledby="t d">'
         '<title id="t">GitHub engineering metrics</title>'
-        '<desc id="d">Indexed commits and pull requests over two years, contributions over 365 days, and repository languages</desc>'
+        '<desc id="d">Partial commit and pull request counts over two years, contributions over 365 days, and repository languages</desc>'
         '<defs><linearGradient id="bg" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#070d1c"/><stop offset="1" stop-color="#10304a"/></linearGradient>'
         '<linearGradient id="name" x1="0" x2="1"><stop stop-color="#5eead4"/><stop offset=".5" stop-color="#60a5fa"/><stop offset="1" stop-color="#c4b5fd"/></linearGradient>'
         '<radialGradient id="g1"><stop stop-color="#2dd4bf" stop-opacity=".35"/><stop offset="1" stop-color="#2dd4bf" stop-opacity="0"/></radialGradient>'
@@ -337,9 +406,9 @@ def main():
     parts += streak_panel(current, longest, active, best)
     parts += calendar(weeks)
     parts += languages(langs, colors)
-    search_note = "Search results incomplete" if commits_incomplete or prs_incomplete else "Search results may be incomplete"
+    search_note = "Search results incomplete" if commits_incomplete else "Commits outside indexed history and your PRs are excluded"
     parts.append(
-        f'<text x="48" y="992" fill="#7b93ab" font-size="12">Indexed commits: default branch only · {search_note}</text>'
+        f'<text x="48" y="992" fill="#7b93ab" font-size="12">Commits include your PR commits · {search_note}</text>'
         f'<text x="48" y="1011" fill="#7b93ab" font-size="12">Updated {now:%Y-%m-%d %H:%M} UTC · '
         f'*Stars across up to {max_repos} recent owned repos · Private data depends on token access</text></svg>'
     )
