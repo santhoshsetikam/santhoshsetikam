@@ -22,8 +22,9 @@ contributionsCollection(from:$from,to:$to){totalCommitContributions totalPullReq
 totalIssueContributions totalPullRequestReviewContributions
 contributionCalendar{totalContributions weeks{contributionDays{date contributionCount}}}}
 repositories(first:$maxRepos,ownerAffiliations:OWNER,orderBy:{field:UPDATED_AT,direction:DESC}){
-nodes{name description isFork isPrivate pushedAt stargazerCount primaryLanguage{name color}
-languages(first:8,orderBy:{field:SIZE,direction:DESC}){edges{size node{name color}}}}}}}"""
+nodes{name description isFork isPrivate pushedAt stargazerCount primaryLanguage{name color}}}
+repositoriesContributedTo(first:$maxRepos,includeUserRepositories:true,contributionTypes:[COMMIT,PULL_REQUEST],orderBy:{field:UPDATED_AT,direction:DESC}){
+nodes{isFork languages(first:100,orderBy:{field:SIZE,direction:DESC}){edges{size node{name color}}}}}}}}"""
 
 HEAT = ["#1b2a41", "#0e5a63", "#0d9488", "#2dd4bf", "#99f6e4"]
 FALLBACK_COLORS = ["#5eead4", "#60a5fa", "#a78bfa", "#f59e0b", "#fb7185", "#34d399"]
@@ -263,10 +264,11 @@ def main():
     active = sum(1 for d in days if d["contributionCount"])
     best = max((d["contributionCount"] for d in days), default=0)
 
-    # Weight languages by code size across non-fork repos, not by one primary language per repo.
+    # Weight languages by code size across non-fork repos the user has contributed to.
     langs = collections.Counter()
     colors = {}
-    for r in repos:
+    language_repos = data["user"]["repositoriesContributedTo"]["nodes"]
+    for r in language_repos:
         if r["isFork"]:
             continue
         for edge in r["languages"]["edges"]:
@@ -285,7 +287,7 @@ def main():
     parts = [
         '<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="1010" viewBox="0 0 1000 1010" role="img" aria-labelledby="t d">'
         '<title id="t">GitHub engineering metrics</title>'
-        '<desc id="d">Contributions, streaks and languages from the GitHub API over the last 365 days</desc>'
+        '<desc id="d">Contributions over the last 365 days and languages across recent repositories you contributed to</desc>'
         '<defs><linearGradient id="bg" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#070d1c"/><stop offset="1" stop-color="#10304a"/></linearGradient>'
         '<linearGradient id="name" x1="0" x2="1"><stop stop-color="#5eead4"/><stop offset=".5" stop-color="#60a5fa"/><stop offset="1" stop-color="#c4b5fd"/></linearGradient>'
         '<radialGradient id="g1"><stop stop-color="#2dd4bf" stop-opacity=".35"/><stop offset="1" stop-color="#2dd4bf" stop-opacity="0"/></radialGradient>'

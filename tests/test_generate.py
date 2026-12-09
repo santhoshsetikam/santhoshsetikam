@@ -54,6 +54,13 @@ class GenerateTests(unittest.TestCase):
                      {"size": 900, "node": {"name": "Python", "color": "#3572A5"}},
                      {"size": 100, "node": {"name": "HTML", "color": "#e34c26"}}]}},
             ]},
+            "repositoriesContributedTo": {"nodes": [
+                {"isFork": False, "languages": {"edges": [
+                    {"size": 900, "node": {"name": "Kotlin", "color": "#A97BFF"}},
+                    {"size": 100, "node": {"name": "JavaScript", "color": "#F1E05A"}}]}},
+                {"isFork": True, "languages": {"edges": [
+                    {"size": 1000, "node": {"name": "Python", "color": "#3572A5"}}]}},
+            ]},
         }}}
         response = io.BytesIO(json.dumps(data).encode())
         with patch.dict(os.environ, {"GITHUB_TOKEN": "test-token"}), \
@@ -63,13 +70,22 @@ class GenerateTests(unittest.TestCase):
         urlopen.assert_called_once()
         request = urlopen.call_args.args[0]
         self.assertEqual(request.full_url, "https://api.github.com/graphql")
+        query = json.loads(request.data)["query"]
         self.assertEqual(json.loads(request.data)["variables"]["maxRepos"], 3)
+        self.assertIn("repositoriesContributedTo", query)
+        self.assertIn("contributionTypes:[COMMIT,PULL_REQUEST]", query)
+        self.assertIn("languages(first:100", query)
         svg = (self.root / "assets" / "metrics.svg").read_text()
         self.assertEqual(svg, (self.root / "assets" / "metrics.xml").read_text())
         ET.fromstring(svg)
         self.assertIn("Example &amp; Co", svg)
-        self.assertIn('fill="#3572A5"', svg)
-        self.assertIn("Python", svg)
+        language_section = svg[svg.index('<text x="72" y="902" class="title">Languages</text>'):]
+        self.assertIn("Kotlin", language_section)
+        self.assertIn("JavaScript", language_section)
+        self.assertNotIn("Python", language_section)
+        self.assertNotIn("HTML", language_section)
+        self.assertIn('>Kotlin <tspan class="strong">90%', language_section)
+        self.assertIn('>JavaScript <tspan class="strong">10%', language_section)
         self.assertIn(">7</text>", svg)
         self.assertIn(">2d</text>", svg)
         self.assertIn(">90%</tspan>", svg)

@@ -15,7 +15,7 @@ Generate locally with `GITHUB_TOKEN=... python3 generate.py`. Run the tests with
 
 - Commits, opened PRs, PR reviews, opened issues and the contribution calendar over a rolling 365 days.
 - Stars on up to `max_repos` (1–100, set in `config.json`) recently updated owned repositories.
-- Languages weighted by code size across non-fork repositories.
+- Languages weighted by code size across up to `max_repos` recently updated, non-fork repositories with your commits or pull requests. The `PROFILE_METRICS` token must have read access to private or internal repositories for them to count.
 - Recent projects: the most recently pushed public, non-fork repositories.
 
 ## Limitations
