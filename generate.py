@@ -9,6 +9,7 @@ import html
 import json
 import math
 import os
+import re
 import sys
 import urllib.error
 import urllib.request
@@ -267,6 +268,13 @@ def main():
     svg = "".join(parts)
     (ROOT / "assets" / "metrics.xml").write_text(svg, encoding="utf-8")
     (ROOT / "assets" / "metrics.svg").write_text(svg, encoding="utf-8")
+    # GitHub proxies README images and caches them; a changing query string forces a refresh.
+    readme = ROOT / "README.md"
+    if readme.exists():
+        text = readme.read_text(encoding="utf-8")
+        updated = re.sub(r"\./assets/metrics\.svg(\?v=\d+)?", f"./assets/metrics.svg?v={int(now.timestamp())}", text)
+        if updated != text:
+            readme.write_text(updated, encoding="utf-8")
     print("Wrote", ROOT / "assets" / "metrics.svg")
 
 
