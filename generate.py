@@ -24,7 +24,7 @@ contributionCalendar{totalContributions weeks{contributionDays{date contribution
 repositories(first:$maxRepos,ownerAffiliations:OWNER,orderBy:{field:UPDATED_AT,direction:DESC}){
 nodes{name description isFork isPrivate pushedAt stargazerCount primaryLanguage{name color}}}
 repositoriesContributedTo(first:$maxRepos,includeUserRepositories:true,contributionTypes:[COMMIT,PULL_REQUEST],orderBy:{field:UPDATED_AT,direction:DESC}){
-nodes{isFork languages(first:100,orderBy:{field:SIZE,direction:DESC}){edges{size node{name color}}}}}}}}"""
+nodes{isFork languages(first:100,orderBy:{field:SIZE,direction:DESC}){edges{size node{name color}}}}}}}"""
 
 HEAT = ["#1b2a41", "#0e5a63", "#0d9488", "#2dd4bf", "#99f6e4"]
 FALLBACK_COLORS = ["#5eead4", "#60a5fa", "#a78bfa", "#f59e0b", "#fb7185", "#34d399"]

@@ -72,6 +72,14 @@ class GenerateTests(unittest.TestCase):
         self.assertEqual(request.full_url, "https://api.github.com/graphql")
         query = json.loads(request.data)["query"]
         self.assertEqual(json.loads(request.data)["variables"]["maxRepos"], 3)
+        depth = 0
+        for character in query:
+            if character == "{":
+                depth += 1
+            elif character == "}":
+                depth -= 1
+                self.assertGreaterEqual(depth, 0, "GraphQL query has an extra closing brace")
+        self.assertEqual(depth, 0, "GraphQL query has an unclosed selection")
         self.assertIn("repositoriesContributedTo", query)
         self.assertIn("contributionTypes:[COMMIT,PULL_REQUEST]", query)
         self.assertIn("languages(first:100", query)
