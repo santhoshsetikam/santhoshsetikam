@@ -47,8 +47,12 @@ class GenerateTests(unittest.TestCase):
                     {"date": "2026-01-03", "contributionCount": 7}]}]},
             },
             "repositories": {"nodes": [
-                {"isPrivate": False, "isFork": False,
-                 "primaryLanguage": {"name": "Python", "color": "#3572A5"}, "stargazerCount": 7},
+                {"name": "demo", "description": "A demo project", "isPrivate": False, "isFork": False,
+                 "pushedAt": "2026-01-01T00:00:00Z", "stargazerCount": 7,
+                 "primaryLanguage": {"name": "Python", "color": "#3572A5"},
+                 "languages": {"edges": [
+                     {"size": 900, "node": {"name": "Python", "color": "#3572A5"}},
+                     {"size": 100, "node": {"name": "HTML", "color": "#e34c26"}}]}},
             ]},
         }}}
         response = io.BytesIO(json.dumps(data).encode())
@@ -68,6 +72,10 @@ class GenerateTests(unittest.TestCase):
         self.assertIn("Python", svg)
         self.assertIn(">7</text>", svg)
         self.assertIn(">2d</text>", svg)
+        self.assertIn(">90%</tspan>", svg)
+        projects = (self.root / "assets" / "projects.svg").read_text()
+        ET.fromstring(projects)
+        self.assertIn("A demo project", projects)
 
     def test_missing_token_fails_without_overwriting_assets(self):
         svg = self.root / "assets" / "metrics.svg"

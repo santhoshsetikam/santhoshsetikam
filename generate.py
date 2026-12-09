@@ -11,6 +11,7 @@ import math
 import os
 import re
 import sys
+import textwrap
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -21,7 +22,8 @@ contributionsCollection(from:$from,to:$to){totalCommitContributions totalPullReq
 totalIssueContributions totalPullRequestReviewContributions
 contributionCalendar{totalContributions weeks{contributionDays{date contributionCount}}}}
 repositories(first:$maxRepos,ownerAffiliations:OWNER,orderBy:{field:UPDATED_AT,direction:DESC}){
-nodes{isFork primaryLanguage{name color} stargazerCount}}}}"""
+nodes{name description isFork isPrivate pushedAt stargazerCount primaryLanguage{name color}
+languages(first:8,orderBy:{field:SIZE,direction:DESC}){edges{size node{name color}}}}}}}"""
 
 HEAT = ["#1b2a41", "#0e5a63", "#0d9488", "#2dd4bf", "#99f6e4"]
 FALLBACK_COLORS = ["#5eead4", "#60a5fa", "#a78bfa", "#f59e0b", "#fb7185", "#34d399"]
@@ -171,6 +173,44 @@ def languages(langs, colors):
     return out
 
 
+def ago(pushed_at, now):
+    days = (now - datetime.datetime.fromisoformat(pushed_at.replace("Z", "+00:00"))).days
+    return "today" if days < 1 else f"{days}d ago" if days < 60 else f"{days // 30}mo ago"
+
+
+def projects_svg(repos, user, now):
+    """Animated cards for the most recently pushed public, non-fork repositories."""
+    shown = [r for r in repos if not r["isFork"] and not r["isPrivate"] and r["name"] != user][:4]
+    rows = max(1, math.ceil(len(shown) / 2))
+    height = 80 + rows * 134
+    parts = [
+        f'<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="{height}" viewBox="0 0 1000 {height}" role="img" aria-label="Recent projects">'
+        f'<style>{STYLE}</style><defs><linearGradient id="bg" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#070d1c"/><stop offset="1" stop-color="#10304a"/></linearGradient></defs>'
+        f'<rect width="1000" height="{height}" rx="26" fill="url(#bg)"/>'
+        '<text x="48" y="54" class="title" font-size="22">Recent projects</text>'
+    ]
+    if not shown:
+        parts.append('<text x="48" y="100" class="legend">No public repositories yet.</text>')
+    for i, repo in enumerate(shown):
+        x, y = 48 + (i % 2) * 459, 80 + (i // 2) * 134
+        lang = repo["primaryLanguage"] or {"name": "", "color": "#7b93ab"}
+        wrapped = textwrap.wrap(repo["description"] or "No description yet.", 48)
+        lines = wrapped[:2]
+        if len(wrapped) > 2:
+            lines[1] = textwrap.shorten(" ".join(wrapped[1:]), 48, placeholder="...")
+        desc = "".join(f'<text x="{x + 22}" y="{y + 60 + n * 19}" class="legend">{esc(line)}</text>' for n, line in enumerate(lines))
+        parts.append(
+            f'<g class="rise" style="animation-delay:{i * 120}ms"><rect class="panel" x="{x}" y="{y}" width="445" height="120" rx="18"/>'
+            f'<rect x="{x + 22}" y="{y}" width="48" height="3" rx="1.5" fill="{lang["color"] or "#7b93ab"}"/>'
+            f'<text x="{x + 22}" y="{y + 34}" class="title" fill="#5eead4">{esc(repo["name"])}</text>{desc}'
+            f'<circle cx="{x + 28}" cy="{y + 103}" r="5" fill="{lang["color"] or "#7b93ab"}"/>'
+            f'<text x="{x + 40}" y="{y + 108}" class="tiny">{esc(lang["name"] or "Other")}</text>'
+            f'<text x="{x + 423}" y="{y + 108}" text-anchor="end" class="tiny">&#9733; {repo["stargazerCount"]} · pushed {ago(repo["pushedAt"], now)}</text></g>'
+        )
+    parts.append("</svg>")
+    return "".join(parts)
+
+
 STYLE = """
 text{font-family:'Segoe UI',Inter,Arial,Helvetica,sans-serif}
 .panel{fill:#ffffff0d;stroke:#ffffff1f}
@@ -223,12 +263,16 @@ def main():
     active = sum(1 for d in days if d["contributionCount"])
     best = max((d["contributionCount"] for d in days), default=0)
 
-    own = [r for r in repos if r.get("primaryLanguage") and not r["isFork"]]
-    langs = collections.Counter(r["primaryLanguage"]["name"] for r in own)
+    # Weight languages by code size across non-fork repos, not by one primary language per repo.
+    langs = collections.Counter()
     colors = {}
-    for r in own:
-        lang = r["primaryLanguage"]
-        colors.setdefault(lang["name"], lang.get("color") or FALLBACK_COLORS[len(colors) % len(FALLBACK_COLORS)])
+    for r in repos:
+        if r["isFork"]:
+            continue
+        for edge in r["languages"]["edges"]:
+            lang = edge["node"]
+            langs[lang["name"]] += edge["size"]
+            colors.setdefault(lang["name"], lang.get("color") or FALLBACK_COLORS[len(colors) % len(FALLBACK_COLORS)])
 
     activity = [c["totalCommitContributions"], c["totalPullRequestContributions"],
                 c["totalPullRequestReviewContributions"], c["totalIssueContributions"]]
@@ -268,11 +312,12 @@ def main():
     svg = "".join(parts)
     (ROOT / "assets" / "metrics.xml").write_text(svg, encoding="utf-8")
     (ROOT / "assets" / "metrics.svg").write_text(svg, encoding="utf-8")
+    (ROOT / "assets" / "projects.svg").write_text(projects_svg(repos, user, now), encoding="utf-8")
     # GitHub proxies README images and caches them; a changing query string forces a refresh.
     readme = ROOT / "README.md"
     if readme.exists():
         text = readme.read_text(encoding="utf-8")
-        updated = re.sub(r"\./assets/metrics\.svg(\?v=\d+)?", f"./assets/metrics.svg?v={int(now.timestamp())}", text)
+        updated = re.sub(r"\./assets/(metrics|projects)\.svg(\?v=\d+)?", rf"./assets/\1.svg?v={int(now.timestamp())}", text)
         if updated != text:
             readme.write_text(updated, encoding="utf-8")
     print("Wrote", ROOT / "assets" / "metrics.svg")

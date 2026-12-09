@@ -1,0 +1,24 @@
+# Setup
+
+1. Edit `config.json` with your GitHub username, display name and title.
+2. Create a public profile repository named exactly like your username and push these files.
+3. Create a GitHub personal access token with read access to the data you want counted; never commit it.
+4. In **Settings → Secrets and variables → Actions**, create or update the secret `PROFILE_METRICS` with the token. A `Bad credentials` or HTTP 401 error means the token is expired or revoked.
+5. Allow GitHub Actions to write repository contents (and to push to the branch if it is protected).
+6. Run the **Update GitHub metrics** workflow once from the Actions tab.
+
+The workflow runs on pushes and daily. It regenerates `assets/metrics.svg`, `assets/metrics.xml` and `assets/projects.svg`, and commits them.
+
+Generate locally with `GITHUB_TOKEN=... python3 generate.py`. Run the tests with `python3 -m unittest discover -s tests`.
+
+## What is measured
+
+- Commits, opened PRs, PR reviews, opened issues and the contribution calendar over a rolling 365 days.
+- Stars on up to `max_repos` (1–100, set in `config.json`) recently updated owned repositories.
+- Languages weighted by code size across non-fork repositories.
+- Recent projects: the most recently pushed public, non-fork repositories.
+
+## Limitations
+
+- Merged PRs and lines added/deleted are not shown because they need expensive paginated analysis.
+- Generated files are committed, so private contribution totals may become public if the token can see them.
