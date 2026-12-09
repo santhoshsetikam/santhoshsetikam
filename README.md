@@ -1,6 +1,6 @@
 # GitHub metrics dashboard
 
-![GitHub activity metrics](./assets/metrics.svg)
+![GitHub activity metrics](./assets/metrics.svg?v=1796816297)
 
 ## Setup
 1. Edit `config.json` and set **your actual GitHub username**.
