@@ -7,6 +7,7 @@ import runpy
 import shutil
 import tempfile
 import unittest
+import urllib.error
 from unittest.mock import patch
 import xml.etree.ElementTree as ET
 
@@ -82,6 +83,14 @@ class GenerateTests(unittest.TestCase):
              self.assertRaisesRegex(RuntimeError, "Bad credentials"):
             self.run_generator()
         self.assertEqual(svg.read_text(), "existing")
+
+
+    def test_unauthorized_token_gives_clear_error(self):
+        error = urllib.error.HTTPError("https://api.github.com/graphql", 401, "Unauthorized", {}, None)
+        with patch.dict(os.environ, {"GITHUB_TOKEN": "revoked"}), \
+             patch("urllib.request.urlopen", side_effect=error), \
+             self.assertRaisesRegex(SystemExit, "PROFILE_METRICS"):
+            self.run_generator()
 
 
 if __name__ == "__main__":

@@ -2,7 +2,7 @@
 """Generate an SVG/XML GitHub metrics dashboard from actual GitHub API data.
 No third-party dependencies. Requires GITHUB_TOKEN for authenticated requests.
 """
-import os,json,urllib.request,datetime,collections,html,sys
+import os,json,urllib.request,urllib.error,datetime,collections,html,sys
 from pathlib import Path
 ROOT=Path(__file__).resolve().parent
 cfg=json.loads((ROOT/'config.json').read_text())
@@ -13,7 +13,11 @@ max_repos=cfg.get('max_repos',100)
 if type(max_repos) is not int or not 1<=max_repos<=100:sys.exit('max_repos must be an integer between 1 and 100.')
 def graphql(q,variables):
  req=urllib.request.Request('https://api.github.com/graphql',data=json.dumps({'query':q,'variables':variables}).encode(),headers={'Accept':'application/json','Content-Type':'application/json','Authorization':'Bearer '+token,'User-Agent':'profile-metrics-dashboard'})
- with urllib.request.urlopen(req,timeout=40) as r: data=json.load(r)
+ try:
+  with urllib.request.urlopen(req,timeout=40) as r: data=json.load(r)
+ except urllib.error.HTTPError as e:
+  if e.code==401:sys.exit('GitHub rejected the token (HTTP 401). Create a new personal access token and update the PROFILE_METRICS secret.')
+  raise
  if data.get('errors'):raise RuntimeError(str(data['errors']))
  return data['data']
 def esc(x):return html.escape(str(x),quote=True)
