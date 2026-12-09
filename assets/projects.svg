@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="214" viewBox="0 0 1000 214" role="img" aria-label="Recent projects"><style>
+text{font-family:'Segoe UI',Inter,Arial,Helvetica,sans-serif}
+.panel{fill:#ffffff0d;stroke:#ffffff1f}
+.label{fill:#9db4cc;font-size:15px;letter-spacing:.3px}
+.value{font-size:34px;font-weight:700}
+.title{fill:#fff;font-size:18px;font-weight:600}
+.legend{fill:#c5d7e8;font-size:14px}.strong{fill:#fff;font-weight:600}
+.tiny{fill:#7b93ab;font-size:11px}
+.big{fill:#fff;font-size:26px;font-weight:700}
+.mid{font-size:28px;font-weight:700}
+.rise{animation:rise .8s cubic-bezier(.2,.8,.2,1) both}
+.cell{animation:pop .5s ease-out both}
+.arc{animation:draw 1.2s ease-out both}
+.grow{animation:fade 1s ease-out 1.2s both}
+.dot{animation:pulse 2s ease-in-out infinite}
+.blob{animation:drift 14s ease-in-out infinite alternate}
+@keyframes rise{from{opacity:0;transform:translateY(14px)}to{opacity:1;transform:none}}
+@keyframes pop{from{opacity:0;transform:scale(.4)}to{opacity:1;transform:none}}
+@keyframes draw{from{stroke-dasharray:0 var(--c)}}
+@keyframes fade{from{opacity:0}to{opacity:1}}
+@keyframes pulse{50%{opacity:.25}}
+@keyframes drift{to{transform:translate(60px,30px)}}
+@media (prefers-reduced-motion:reduce){*{animation:none!important}}
+</style><defs><linearGradient id="bg" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#070d1c"/><stop offset="1" stop-color="#10304a"/></linearGradient></defs><rect width="1000" height="214" rx="26" fill="url(#bg)"/><text x="48" y="54" class="title" font-size="22">Recent projects</text><g class="rise" style="animation-delay:0ms"><rect class="panel" x="48" y="80" width="445" height="120" rx="18"/><rect x="70" y="80" width="48" height="3" rx="1.5" fill="#e34c26"/><text x="70" y="114" class="title" fill="#5eead4">santhoshsetikam.github.io</text><text x="70" y="140" class="legend">No description yet.</text><circle cx="76" cy="183" r="5" fill="#e34c26"/><text x="88" y="188" class="tiny">HTML</text><text x="471" y="188" text-anchor="end" class="tiny">&#9733; 0 · pushed 8mo ago</text></g></svg>
