@@ -2,28 +2,26 @@
 """Generate an SVG/XML GitHub metrics dashboard from actual GitHub API data.
 No third-party dependencies. Requires GITHUB_TOKEN for authenticated requests.
 """
-import os,json,urllib.request,urllib.parse,datetime,collections,html,sys
+import os,json,urllib.request,datetime,collections,html,sys
 from pathlib import Path
 ROOT=Path(__file__).resolve().parent
 cfg=json.loads((ROOT/'config.json').read_text())
 user=cfg['github_username'].strip(); token=os.getenv('GITHUB_TOKEN','')
 if not user or user=='YOUR_GITHUB_USERNAME':sys.exit('Set github_username in config.json first.')
-def query(path):
- req=urllib.request.Request('https://api.github.com'+path,headers={'Accept':'application/vnd.github+json','User-Agent':'profile-metrics-dashboard','Authorization':'Bearer '+token} if token else {'Accept':'application/vnd.github+json','User-Agent':'profile-metrics-dashboard'})
- with urllib.request.urlopen(req,timeout=35) as resp:return json.load(resp)
+if not token.strip():sys.exit('Set GITHUB_TOKEN to a valid GitHub token before generating metrics.')
+max_repos=cfg.get('max_repos',100)
+if type(max_repos) is not int or not 1<=max_repos<=100:sys.exit('max_repos must be an integer between 1 and 100.')
 def graphql(q,variables):
- if not token:return None
  req=urllib.request.Request('https://api.github.com/graphql',data=json.dumps({'query':q,'variables':variables}).encode(),headers={'Accept':'application/json','Content-Type':'application/json','Authorization':'Bearer '+token,'User-Agent':'profile-metrics-dashboard'})
  with urllib.request.urlopen(req,timeout=40) as r: data=json.load(r)
  if data.get('errors'):raise RuntimeError(str(data['errors']))
  return data['data']
 def esc(x):return html.escape(str(x),quote=True)
-profile=query('/users/'+urllib.parse.quote(user))
 # GitHub GraphQL provides actual aggregate contributions, including private totals if the token has access.
-q="""query($login:String!,$from:DateTime!,$to:DateTime!){user(login:$login){contributionsCollection(from:$from,to:$to){totalCommitContributions totalPullRequestContributions totalIssueContributions totalPullRequestReviewContributions restrictedContributionsCount contributionCalendar{totalContributions weeks{contributionDays{date contributionCount color}}}} repositories(first:100,ownerAffiliations:OWNER,orderBy:{field:UPDATED_AT,direction:DESC}){nodes{isPrivate isFork primaryLanguage{name} stargazerCount}}}}"""
+q="""query($login:String!,$from:DateTime!,$to:DateTime!,$maxRepos:Int!){user(login:$login){contributionsCollection(from:$from,to:$to){totalCommitContributions totalPullRequestContributions totalIssueContributions totalPullRequestReviewContributions restrictedContributionsCount contributionCalendar{totalContributions weeks{contributionDays{date contributionCount color}}}} repositories(first:$maxRepos,ownerAffiliations:OWNER,orderBy:{field:UPDATED_AT,direction:DESC}){nodes{isPrivate isFork primaryLanguage{name} stargazerCount}}}}"""
 now=datetime.datetime.now(datetime.timezone.utc); start=now-datetime.timedelta(days=365)
-data=graphql(q,{'login':user,'from':start.isoformat(),'to':now.isoformat()})
-if data and not data.get('user'):sys.exit('GitHub user not found in GraphQL')
+data=graphql(q,{'login':user,'from':start.isoformat(),'to':now.isoformat(),'maxRepos':max_repos})
+if not data.get('user'):sys.exit('GitHub user not found in GraphQL')
 c=data['user']['contributionsCollection'] if data else None
 repos=data['user']['repositories']['nodes'] if data else []
 langs=collections.Counter(r['primaryLanguage']['name'] for r in repos if r.get('primaryLanguage') and not r['isFork'])
